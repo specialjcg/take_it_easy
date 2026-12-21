@@ -90,30 +90,45 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p 9999 VPS-779132.ssh.vps1euro.fr >> ~/.ssh/known_hosts 2>/dev/null
+          cat >> ~/.ssh/config << 'EOF'
+          Host vps
+            HostName ssh-vps.eigenplay.com
+            User root
+            IdentityFile ~/.ssh/id_deploy
+            ProxyCommand cloudflared access ssh --hostname %h
+            StrictHostKeyChecking accept-new
+            ConnectTimeout 15
+          EOF
+
+      # SSH goes through the Cloudflare tunnel (ssh-vps route -> the VPS's
+      # sshd), no longer through the port 9999 gateway.
+      - name: Install cloudflared
+        run: |
+          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
 
       - name: Stop service on VPS
         run: |
-          ssh -p 9999 -i ~/.ssh/id_deploy root@VPS-779132.ssh.vps1euro.fr \
+          ssh vps \
             "systemctl stop takeitasy"
 
       - name: Deploy binary
         run: |
-          scp -P 9999 -i ~/.ssh/id_deploy \
+          scp \
             target/release/take_it_easy \
-            root@VPS-779132.ssh.vps1euro.fr:/opt/takeitasy/take_it_easy
+            vps:/opt/takeitasy/take_it_easy
 
       - name: Deploy frontend
         run: |
-          scp -P 9999 -i ~/.ssh/id_deploy \
+          scp \
             frontend-elm/public/index.html \
             frontend-elm/public/elm.js \
             frontend-elm/public/styles.css \
             frontend-elm/public/ports.js \
             frontend-elm/public/grpc-client.js \
-            root@VPS-779132.ssh.vps1euro.fr:/opt/takeitasy/frontend/
+            vps:/opt/takeitasy/frontend/
 
       - name: Start service on VPS
         run: |
-          ssh -p 9999 -i ~/.ssh/id_deploy root@VPS-779132.ssh.vps1euro.fr \
+          ssh vps \
             "systemctl start takeitasy && sleep 3 && systemctl is-active takeitasy"
