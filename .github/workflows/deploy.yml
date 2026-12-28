@@ -1,4 +1,4 @@
-name: Deploy to VPS
+name: Deploy
 
 on:
   push:
@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - '*.md'
       - 'docs/**'
+
+concurrency: deploy
+
+permissions:
+  contents: write
 
 jobs:
   build-and-deploy:
@@ -84,51 +89,18 @@ jobs:
           cd frontend-elm
           elm make src/Main.elm --optimize --output=public/elm.js
 
-      # --- Deploy to VPS ---
-      - name: Setup SSH key
+      # The host polls the latest release and installs it: no inbound access needed.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: deploy-${{ github.run_number }}.${{ github.run_attempt }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          cat >> ~/.ssh/config << 'EOF'
-          Host vps
-            HostName ssh-vps.eigenplay.com
-            User root
-            IdentityFile ~/.ssh/id_deploy
-            ProxyCommand cloudflared access ssh --hostname %h
-            StrictHostKeyChecking accept-new
-            ConnectTimeout 15
-          EOF
-
-      # SSH goes through the Cloudflare tunnel (ssh-vps route -> the VPS's
-      # sshd), no longer through the port 9999 gateway.
-      - name: Install cloudflared
-        run: |
-          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-          sudo dpkg -i cloudflared.deb
-
-      - name: Stop service on VPS
-        run: |
-          ssh vps \
-            "systemctl stop takeitasy"
-
-      - name: Deploy binary
-        run: |
-          scp \
-            target/release/take_it_easy \
-            vps:/opt/takeitasy/take_it_easy
-
-      - name: Deploy frontend
-        run: |
-          scp \
-            frontend-elm/public/index.html \
-            frontend-elm/public/elm.js \
-            frontend-elm/public/styles.css \
-            frontend-elm/public/ports.js \
-            frontend-elm/public/grpc-client.js \
-            vps:/opt/takeitasy/frontend/
-
-      - name: Start service on VPS
-        run: |
-          ssh vps \
-            "systemctl start takeitasy && sleep 3 && systemctl is-active takeitasy"
+          mkdir -p package/frontend
+          cp target/release/take_it_easy package/
+          cd frontend-elm/public
+          cp index.html elm.js styles.css ports.js grpc-client.js ../../package/frontend/
+          cd ../..
+          tar -czf takeitasy.tar.gz -C package take_it_easy frontend
+          sha256sum takeitasy.tar.gz > takeitasy.tar.gz.sha256
+          gh release create "$TAG" takeitasy.tar.gz takeitasy.tar.gz.sha256 \
+            --target "$GITHUB_SHA" --title "$TAG" --notes "Build of $GITHUB_SHA" --latest
