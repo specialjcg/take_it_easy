@@ -9,6 +9,7 @@ use crate::generated::takeiteasygame::v1::*;
 use crate::neural::policy_value_net::{PolicyNet, ValueNet};
 use crate::neural::qvalue_net::QValueNet;
 use crate::services::session_manager::SessionManager;
+use crate::strategy::rollout_search::choose_position_async;
 
 // Modules internes
 pub mod async_move_handler;
@@ -207,6 +208,19 @@ impl GameService for GameServiceImpl {
                     message: "No available positions".to_string(),
                     details: Default::default(),
                 }),
+            }));
+        }
+
+        let searched = choose_position_async(&plateau, &_tile)
+            .await
+            .map(|choice| choice.position)
+            .filter(|position| available.contains(position));
+        if let Some(position) = searched {
+            log::info!("🎲 AI Move (Search): tile={} position={}", req.tile_code, position);
+            return Ok(Response::new(GetAiMoveResponse {
+                success: true,
+                recommended_position: position as i32,
+                error: None,
             }));
         }
 

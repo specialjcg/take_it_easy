@@ -1,3 +1,14 @@
+[workspace]
+members = ["crates/take-it-easy-core", "crates/take-it-easy-bench"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
 [package]
 name = "take_it_easy"
 version = "0.1.0"
@@ -5,6 +16,7 @@ edition = "2021"
 description = "A comprehensive Take It Easy board game implementation with AI capabilities, MCTS engine, and multiplayer support"
 
 [dependencies]
+take-it-easy-core = { path = "crates/take-it-easy-core" }
 rand = "0.10.0-rc.5"
 rand_distr = "0.6.0-rc.0"  # For Dirichlet noise in AlphaGo Zero self-play (compatible with rand 0.10.0-rc.5)
 tokio = { version = "1.49.0", features = ["rt", "rt-multi-thread", "macros", "time", "fs"] }
@@ -60,3 +72,6 @@ codegen-units = 1
 [profile.dev]
 debug = true
 opt-level = 0
+
+[profile.dev.package.take-it-easy-core]
+opt-level = 2

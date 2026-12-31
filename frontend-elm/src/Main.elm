@@ -296,7 +296,7 @@ defaultGameModes : List GameMode
 defaultGameModes =
     [ { id = "single-player"
       , name = "Solo"
-      , description = "Affrontez l'IA Graph Transformer (149 pts)"
+      , description = "Affrontez l'IA (167 pts en moyenne)"
       , icon = "🤖"
       , simulations = Nothing
       , difficulty = Nothing

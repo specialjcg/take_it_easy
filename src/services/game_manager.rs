@@ -23,6 +23,7 @@ use crate::neural::policy_value_net::{PolicyNet, ValueNet};
 use crate::neural::qvalue_net::QValueNet;
 use crate::recording::{get_recorder, PlayerType as RecorderPlayerType};
 use crate::scoring::scoring::result;
+use crate::strategy::rollout_search::choose_position_async;
 use rand::Rng;
 // ============================================================================
 // ADAPTATION DE VOS TYPES EXISTANTS VERS LE SYSTÈME FONCTIONNEL
@@ -356,8 +357,6 @@ pub async fn process_mcts_turn(
     Ok((game_state, mcts_move))
 }
 
-/// Process AI turn using GT Direct strategy (distilled expectimax policy, argmax)
-/// Achieves ~154 pts with distilled model, <10ms per move
 /// Count total blocked lines on a plateau (lines with >=2 filled tiles and no consistent face).
 fn count_blocked_lines(plateau: &Plateau) -> usize {
     use crate::strategy::gt_boost::LINES;
@@ -441,41 +440,24 @@ fn has_defensive_net() -> bool {
     std::env::var("DEFENSIVE_MODEL_PATH").is_ok()
 }
 
-pub async fn process_ai_turn_direct(
-    mut game_state: TakeItEasyGameState,
+/// Position chosen by the neural network, with the name of the model used and its score.
+async fn network_choice(
+    plateau: &Plateau,
+    current_tile: &Tile,
+    deck: &Deck,
+    turn: usize,
+    legal_moves: &[usize],
     policy_net: &Mutex<PolicyNet>,
-) -> Result<(TakeItEasyGameState, MctsMove), String> {
-    let current_tile = game_state.current_tile.ok_or("NO_CURRENT_TILE")?;
-
-    if !game_state
-        .waiting_for_players
-        .contains(&"mcts_ai".to_string())
-    {
-        return Err("MCTS_NOT_WAITING".to_string());
-    }
-
-    let ai_plateau = game_state
-        .player_plateaus
-        .get("mcts_ai")
-        .ok_or("MCTS_PLAYER_NOT_FOUND")?;
-
-    let legal_moves = get_legal_moves(ai_plateau);
-    if legal_moves.is_empty() {
-        return Err("NO_LEGAL_MOVES_FOR_AI".to_string());
-    }
-
+) -> Result<(usize, f64, &'static str), String> {
     // Ensemble: switch to defensive model if board is in danger
-    let turn = game_state.current_turn;
-    let blocked = count_blocked_lines(ai_plateau);
+    let blocked = count_blocked_lines(plateau);
     let use_defensive = has_defensive_net()
         && turn >= 6
         && blocked as f64 > expected_blocked(turn);
 
-    let t0 = std::time::Instant::now();
-
     let (logit_values, mode_label) = if use_defensive {
         let feat = convert_plateau_for_gat_47ch(
-            ai_plateau, &current_tile, &game_state.deck, turn, 19,
+            plateau, current_tile, deck, turn, 19,
         )
         .unsqueeze(0)
         .to_device(tch::Device::Cpu);
@@ -504,7 +486,7 @@ pub async fn process_ai_turn_direct(
             .as_graph_transformer()
             .ok_or("GT Direct requires GraphTransformer architecture")?;
         let feat = convert_plateau_for_gat_47ch(
-            ai_plateau, &current_tile, &game_state.deck, turn, 19,
+            plateau, current_tile, deck, turn, 19,
         )
         .unsqueeze(0)
         .to_device(tch::Device::Cpu);
@@ -517,22 +499,64 @@ pub async fn process_ai_turn_direct(
 
     let mut best_position = legal_moves[0];
     let mut best_val = f64::NEG_INFINITY;
-    for &pos in &legal_moves {
+    for &pos in legal_moves {
         if logit_values[pos] > best_val {
             best_val = logit_values[pos];
             best_position = pos;
         }
     }
-    let elapsed = t0.elapsed();
+    Ok((best_position, best_val, mode_label))
+}
+
+/// Process AI turn with the simulation player; the neural network only steps in
+/// when the position cannot be simulated.
+pub async fn process_ai_turn_direct(
+    mut game_state: TakeItEasyGameState,
+    policy_net: &Mutex<PolicyNet>,
+) -> Result<(TakeItEasyGameState, MctsMove), String> {
+    let current_tile = game_state.current_tile.ok_or("NO_CURRENT_TILE")?;
+
+    if !game_state
+        .waiting_for_players
+        .contains(&"mcts_ai".to_string())
+    {
+        return Err("MCTS_NOT_WAITING".to_string());
+    }
+
+    let ai_plateau = game_state
+        .player_plateaus
+        .get("mcts_ai")
+        .ok_or("MCTS_PLAYER_NOT_FOUND")?;
+
+    let legal_moves = get_legal_moves(ai_plateau);
+    if legal_moves.is_empty() {
+        return Err("NO_LEGAL_MOVES_FOR_AI".to_string());
+    }
+
+    let t0 = std::time::Instant::now();
+    let (best_position, best_val, mode_label) =
+        match choose_position_async(ai_plateau, &current_tile).await {
+            Some(choice) => (choice.position, choice.expected_score, "Search"),
+            None => {
+                network_choice(
+                    ai_plateau,
+                    &current_tile,
+                    &game_state.deck,
+                    game_state.current_turn,
+                    &legal_moves,
+                    policy_net,
+                )
+                .await?
+            }
+        };
 
     log::info!(
-        "🎯 AI {} (blk={}/exp={:.0}): tile {:?} → position {} in {:.0?}",
+        "🎯 AI {}: tile {:?} → position {} (score {:.1}) in {:.0?}",
         mode_label,
-        blocked,
-        expected_blocked(turn),
         current_tile,
         best_position,
-        elapsed,
+        best_val,
+        t0.elapsed(),
     );
 
     // Record AI move
@@ -567,7 +591,7 @@ pub async fn process_ai_turn_direct(
         position: best_position,
         tile: current_tile,
         evaluation_score: best_val as f32,
-        search_depth: 1,         // GT Direct (no search)
+        search_depth: 1,
         variations_considered: legal_moves.len(),
     };
 

@@ -300,7 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else {
-                log::info!("🎯 Mode GT Direct activé (distilled expectimax policy, ~154 pts)");
+                log::info!("🎯 IA par simulations activée (~167 pts), réseau de neurones en secours");
                 None
             };
 
